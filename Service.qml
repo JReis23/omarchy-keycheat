@@ -486,6 +486,11 @@ Item {
         var address = String(event.data || "")
         if (address === root.activeWindowAddress) return
         root.activeWindowAddress = address
+        // Focus already moved on its own (e.g. while the panel was on OnDemand);
+        // drop any pending leave dispatch so SUPER + arrow does not move twice.
+        root.leaveDirection = ""
+        leaveRelease.stop()
+        leaveFallback.stop()
         root.blurRequest += 1
         return
       }
