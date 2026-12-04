@@ -165,7 +165,9 @@ changes. The Neovim listing comes from the `nvim-keybindings.sh` and
 `nvim-keybindings.lua` shipped beside it. `Panel.qml` is one layer-shell window
 per screen; `Screens.js` picks each screen's side from the monitor geometry.
 While hidden, only a thin strip takes input, so clicks reach the windows
-underneath. Keyboard focus is exclusive only while a search is active.
+underneath. Keyboard focus is only taken while a search is active, using
+on-demand focus with a Hyprland focus grab so clicking outside the panel
+returns focus immediately.
 
 ## Development
 

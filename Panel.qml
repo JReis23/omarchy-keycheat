@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -24,12 +25,12 @@ PanelWindow {
   WlrLayershell.namespace: "jr-keycheat"
   WlrLayershell.layer: WlrLayer.Top
   // The keyboard is only taken while a search is being typed in, and handed
-  // back as soon as the field loses it. `Exclusive` is the only mode that makes
-  // the compositor give a mapped surface the keyboard on request, so it is what
-  // makes the field typable. Hyprland then refuses to move focus to another
-  // window, so a SUPER + arrow asks the panel to let go first (see `leave`).
+  // back as soon as the field loses it. `OnDemand` paired with `focusGrab`
+  // lets the panel grab keyboard focus on request (even when opened via
+  // SUPER + F1 with the pointer elsewhere) while letting any click outside
+  // the panel clear the grab and return focus to another window.
   WlrLayershell.keyboardFocus: window.searchFocused
-    ? WlrKeyboardFocus.Exclusive
+    ? WlrKeyboardFocus.OnDemand
     : WlrKeyboardFocus.None
   // While hidden the surface reserves nothing and the card is off-screen, so
   // tiled windows keep their full width. While pinned it reserves its own width
@@ -346,6 +347,21 @@ PanelWindow {
       if (!window.searchFocused) return
       window.releaseSearchFocus()
       if (!window.pinned) window.hoverRevealed = false
+    }
+  }
+
+  // Keep keyboard focus on this panel while searching even when the pointer is
+  // over another window (e.g. opened via SUPER + F1), and drop it immediately
+  // when the user clicks anywhere outside the panel.
+  HyprlandFocusGrab {
+    id: focusGrab
+    active: window.searchFocused
+    windows: [window]
+    onCleared: {
+      if (!window.searchFocused) return
+      window.releaseSearchFocus()
+      if (!bodyHover.hovered && !edgeHover.hovered && !window.pinned)
+        window.hoverRevealed = false
     }
   }
 
