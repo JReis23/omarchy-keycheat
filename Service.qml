@@ -33,16 +33,26 @@ Item {
   // the same state file as the pins.
   property var favourites: ({ omarchy: [], tmux: [], nvim: [] })
   // Pins outlive a shell restart. The state file is the record; the config is
-  // only read, so `shell.json` stays untouched as the README promises.
-  readonly property string statePath: {
+  // only read, so `shell.json` stays untouched as the README promises. Reads
+  // and writes go through `state-store.py` so symlinks are never followed.
+  readonly property string stateBase: {
     var base = Quickshell.env("XDG_STATE_HOME")
-    if (!base) base = Quickshell.env("HOME") + "/.local/state"
-    return base + "/omarchy/keycheat.json"
+    if (!base || base.indexOf("/") !== 0) base = Quickshell.env("HOME") + "/.local/state"
+    return base.replace(/\/+$/, "")
   }
+  readonly property string stateSubdir: "omarchy"
+  readonly property string stateFileName: "keycheat.json"
+  // Hard byte caps for command output and persisted state so a runaway helper
+  // or oversized file cannot exhaust the shell's memory.
+  readonly property int maxListingBytes: 512 * 1024
+  readonly property int maxStateBytes: 64 * 1024
+  readonly property int maxBorderBytes: 64 * 1024
   // False until the state file has been read, so the config seed written during
   // startup never overwrites what the user pinned in the previous session.
   property bool pinStateLoaded: false
   property bool optionsApplied: false
+  property string pendingStateText: ""
+  property bool stateWriteQueued: false
   readonly property int panelWidth: root.numberOption("width", 240, 640, 360)
   readonly property real panelOpacity: root.numberOption("opacity", 0.4, 1, 0.94)
   // Which edge the panel uses on every screen. "auto" leaves it to the screen
@@ -75,9 +85,11 @@ Item {
   }
 
   // Neovim's mappings. Neovim has no annotated listing command, so the plugin
-  // ships a headless dump; it reads the whole config, so it runs once and on
-  // `refresh` rather than on every Hyprland reload.
+  // ships a headless dump that runs only on demand when the user opens the
+  // Neovim tab (and on `refresh` afterwards), never on shell startup.
   property var nvimSections: []
+  property bool nvimInstalled: false
+  property bool nvimRequested: false
   property bool nvimLoaded: false
   property bool nvimFailed: false
   property bool nvimPending: false
@@ -164,9 +176,10 @@ Item {
   function reload() {
     if (bindsProcess.running) {
       pendingReload = true
-    } else {
-      bindsProcess.running = true
+      return
     }
+    bindsProcess.resetRun()
+    bindsProcess.running = true
   }
 
   // Tmux bindings change when the user edits their config, not when Hyprland
@@ -177,38 +190,49 @@ Item {
       tmuxPending = true
       return
     }
+    tmuxProcess.resetRun()
     tmuxProcess.running = true
   }
 
-  // Neovim's dump starts a headless instance with the user's config, so it has
-  // no file to watch here: it is read on start, on `refresh`, and again when a
-  // previous read failed (a shell that started before the config was ready).
+  // Neovim's dump starts a headless instance with the user's config, so it runs
+  // only when the user opens the Neovim tab (or explicitly refreshes after
+  // opening it), never at shell startup.
+  function ensureNvimLoaded() {
+    if (!root.nvimInstalled) return
+    root.nvimRequested = true
+    if (root.nvimLoaded || root.nvimFailed || nvimProcess.running) return
+    root.reloadNvim()
+  }
+
   function reloadNvim() {
+    if (!root.nvimInstalled) return
+    root.nvimRequested = true
     if (nvimProcess.running) {
       nvimPending = true
       return
     }
+    root.nvimFailed = false
+    nvimProcess.resetRun()
     nvimProcess.running = true
   }
 
   // Called when a panel is revealed, so a listing that failed earlier (a shell
   // that started before Hyprland was ready, a transient error) is read again
-  // on first use rather than staying empty. The commands are quick, and a
-  // listing that is already running only queues one more read.
-  function ensureLoaded() {
+  // on first use rather than staying empty. Neovim is only loaded if the user
+  // is on the Neovim tab.
+  function ensureLoaded(tab) {
     if (!root.loaded) root.reload()
     if (!root.tmuxLoaded) root.reloadTmux()
-    if (!root.nvimLoaded) root.reloadNvim()
+    if (tab === "nvim") root.ensureNvimLoaded()
   }
 
   // Clipboard writes go through bash because `wl-copy` stays alive until the
   // selection is replaced; `execDetached` leaves it detached from the shell.
-  // `printf %s` keeps a newline out of the clipboard.
+  // Passing the text as `$1` keeps untrusted binding text out of shell syntax.
   function copy(text) {
     var value = String(text || "")
     if (value === "") return
-    Quickshell.execDetached(["bash", "-c",
-      "printf %s " + Util.shellQuote(value) + " | wl-copy"])
+    Quickshell.execDetached(["bash", "-c", 'printf %s "$1" | wl-copy', "bash", value])
   }
 
   // Pinning is per screen: pinning the panel on one monitor must not take the
@@ -268,7 +292,20 @@ Item {
     // Before the file is read, the only state is the config seed; writing it
     // would replace the previous session's pins and favourites.
     if (!root.pinStateLoaded) return
-    pinStateFile.setText(Binds.writeState(Object.keys(root.pinnedScreens), root.favourites))
+    root.pendingStateText = Binds.writeState(Object.keys(root.pinnedScreens), root.favourites)
+    if (stateWriteProcess.running) {
+      root.stateWriteQueued = true
+      return
+    }
+    root.startStateWrite()
+  }
+
+  function startStateWrite() {
+    if (root.pendingStateText === "") return
+    stateWriteProcess.activePayload = root.pendingStateText
+    root.pendingStateText = ""
+    root.stateWriteQueued = false
+    stateWriteProcess.running = true
   }
 
   function sectionsFor(tab) {
@@ -374,42 +411,135 @@ Item {
     onFileChanged: reload()
   }
 
-  // The pin and favourites record. `atomicWrites` keeps a half-written file from
-  // ever being read back as an empty record after a crash.
-  FileView {
-    id: pinStateFile
-    path: root.statePath
-    watchChanges: false
-    atomicWrites: true
-    blockLoading: true
-    printErrors: false
-  }
-
+  // Symlink-safe state reader and atomic writer. Refuses symlinks along the
+  // managed directory chain and on the state file itself.
   Process {
-    id: bindsProcess
-    command: ["omarchy", "menu", "keybindings", "--print"]
+    id: stateReadProcess
+    property bool streamDone: false
+    property bool processExited: false
+    property int lastExitCode: -1
+    property int lastExitStatus: -1
+    property string collectedStdout: ""
+
+    function resetRun() {
+      streamDone = false
+      processExited = false
+      lastExitCode = -1
+      lastExitStatus = -1
+      collectedStdout = ""
+    }
+
+    function maybeFinish() {
+      if (!streamDone || !processExited) return
+      var ok = lastExitCode === 0 && lastExitStatus === 0
+        && collectedStdout.length <= root.maxStateBytes
+      if (ok) root.restoreState(collectedStdout)
+      collectedStdout = ""
+    }
+
+    command: [
+      "python3", root.pluginDir + "/state-store.py", "read",
+      root.stateBase, root.stateSubdir, root.stateFileName
+    ]
 
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var entries = Binds.parse(text)
+        stateReadProcess.collectedStdout = text
+        stateReadProcess.streamDone = true
+        stateReadProcess.maybeFinish()
+      }
+    }
+
+    onExited: function(exitCode, exitStatus) {
+      stateReadProcess.lastExitCode = exitCode
+      stateReadProcess.lastExitStatus = exitStatus
+      stateReadProcess.processExited = true
+      stateReadProcess.maybeFinish()
+    }
+  }
+
+  Process {
+    id: stateWriteProcess
+    property string activePayload: ""
+
+    stdinEnabled: true
+    command: [
+      "python3", root.pluginDir + "/state-store.py", "write",
+      root.stateBase, root.stateSubdir, root.stateFileName
+    ]
+
+    onRunningChanged: {
+      if (!running || activePayload === "") return
+      var line = JSON.stringify(activePayload) + "\n"
+      activePayload = ""
+      stateWriteProcess.write(line)
+    }
+
+    onExited: {
+      if (!root.stateWriteQueued && root.pendingStateText === "") return
+      root.stateWriteQueued = false
+      Qt.callLater(root.startStateWrite)
+    }
+  }
+
+  Process {
+    id: bindsProcess
+    property bool streamDone: false
+    property bool processExited: false
+    property int lastExitCode: -1
+    property int lastExitStatus: -1
+    property string collectedStdout: ""
+
+    function resetRun() {
+      streamDone = false
+      processExited = false
+      lastExitCode = -1
+      lastExitStatus = -1
+      collectedStdout = ""
+    }
+
+    function maybeFinish() {
+      if (!streamDone || !processExited) return
+      var ok = lastExitCode === 0 && lastExitStatus === 0
+        && collectedStdout.length <= root.maxListingBytes
+      if (ok) {
+        var entries = Binds.parse(collectedStdout)
         root.sections = Binds.group(entries)
         root.loaded = entries.length > 0
         root.failed = entries.length === 0
-        root.pruneFavourites("omarchy")
+        if (entries.length > 0) root.pruneFavourites("omarchy")
+      } else if (!root.loaded) {
+        root.failed = true
+      }
+      collectedStdout = ""
+      if (!root.pendingReload) return
+      root.pendingReload = false
+      Qt.callLater(root.reload)
+    }
+
+    command: [
+      "python3", root.pluginDir + "/bounded-run.py",
+      "--max-bytes", String(root.maxListingBytes),
+      "--timeout", "15",
+      "--", "omarchy", "menu", "keybindings", "--print"
+    ]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        bindsProcess.collectedStdout = text
+        bindsProcess.streamDone = true
+        bindsProcess.maybeFinish()
       }
     }
 
     // Deferred: the process still reports running while it signals exit.
-    onExited: {
-      // A command that never produced output leaves the panel saying "reading"
-      // forever; say what happened instead.
-      if (!root.loaded) {
-        root.failed = true
-      }
-      if (!root.pendingReload) return
-      root.pendingReload = false
-      Qt.callLater(root.reload)
+    onExited: function(exitCode, exitStatus) {
+      bindsProcess.lastExitCode = exitCode
+      bindsProcess.lastExitStatus = exitStatus
+      bindsProcess.processExited = true
+      bindsProcess.maybeFinish()
     }
   }
 
@@ -425,49 +555,131 @@ Item {
 
   Process {
     id: tmuxProcess
-    command: ["omarchy-menu-tmux-keybindings", "--print"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var entries = Binds.parseTmux(text)
+    property bool streamDone: false
+    property bool processExited: false
+    property int lastExitCode: -1
+    property int lastExitStatus: -1
+    property string collectedStdout: ""
+
+    function resetRun() {
+      streamDone = false
+      processExited = false
+      lastExitCode = -1
+      lastExitStatus = -1
+      collectedStdout = ""
+    }
+
+    function maybeFinish() {
+      if (!streamDone || !processExited) return
+      var ok = lastExitCode === 0 && lastExitStatus === 0
+        && collectedStdout.length <= root.maxListingBytes
+      if (ok) {
+        var entries = Binds.parseTmux(collectedStdout)
         root.tmuxSections = Binds.groupTmux(entries)
         root.tmuxLoaded = entries.length > 0
         root.tmuxFailed = entries.length === 0
-        root.pruneFavourites("tmux")
+        if (entries.length > 0) root.pruneFavourites("tmux")
+      } else if (!root.tmuxLoaded) {
+        root.tmuxFailed = true
       }
-    }
-
-    onExited: {
-      if (!root.tmuxLoaded) root.tmuxFailed = true
+      collectedStdout = ""
       if (!root.tmuxPending) return
       root.tmuxPending = false
       Qt.callLater(root.reloadTmux)
     }
-  }
 
-  // Neovim's own listing, produced by the script beside this file. It starts a
-  // headless Neovim, so this is the slowest of the three reads and the one the
-  // panel hides while it has nothing to show.
-  Process {
-    id: nvimProcess
-    command: ["bash", root.pluginDir + "/nvim-keybindings.sh"]
+    command: [
+      "python3", root.pluginDir + "/bounded-run.py",
+      "--max-bytes", String(root.maxListingBytes),
+      "--timeout", "15",
+      "--", "omarchy-menu-tmux-keybindings", "--print"
+    ]
 
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var entries = Binds.parseNvim(text)
-        root.nvimSections = Binds.groupNvim(entries)
-        root.nvimLoaded = entries.length > 0
-        root.nvimFailed = entries.length === 0
-        root.pruneFavourites("nvim")
+        tmuxProcess.collectedStdout = text
+        tmuxProcess.streamDone = true
+        tmuxProcess.maybeFinish()
       }
     }
 
-    onExited: {
-      if (!root.nvimLoaded) root.nvimFailed = true
+    onExited: function(exitCode, exitStatus) {
+      tmuxProcess.lastExitCode = exitCode
+      tmuxProcess.lastExitStatus = exitStatus
+      tmuxProcess.processExited = true
+      tmuxProcess.maybeFinish()
+    }
+  }
+
+  // Checks only whether `nvim` is installed on PATH, without launching Neovim
+  // or running the user's editor config at shell startup.
+  Process {
+    id: nvimProbeProcess
+    command: ["bash", "-c", "command -v nvim >/dev/null 2>&1"]
+    onExited: function(exitCode, exitStatus) {
+      root.nvimInstalled = exitCode === 0 && exitStatus === 0
+    }
+  }
+
+  // Neovim's own listing, produced by the script beside this file. Runs only
+  // after the user requests the Neovim tab.
+  Process {
+    id: nvimProcess
+    property bool streamDone: false
+    property bool processExited: false
+    property int lastExitCode: -1
+    property int lastExitStatus: -1
+    property string collectedStdout: ""
+
+    function resetRun() {
+      streamDone = false
+      processExited = false
+      lastExitCode = -1
+      lastExitStatus = -1
+      collectedStdout = ""
+    }
+
+    function maybeFinish() {
+      if (!streamDone || !processExited) return
+      var ok = lastExitCode === 0 && lastExitStatus === 0
+        && collectedStdout.length <= root.maxListingBytes
+      if (ok) {
+        var entries = Binds.parseNvim(collectedStdout)
+        root.nvimSections = Binds.groupNvim(entries)
+        root.nvimLoaded = entries.length > 0
+        root.nvimFailed = entries.length === 0
+        if (entries.length > 0) root.pruneFavourites("nvim")
+      } else if (!root.nvimLoaded) {
+        root.nvimFailed = true
+      }
+      collectedStdout = ""
       if (!root.nvimPending) return
       root.nvimPending = false
       Qt.callLater(root.reloadNvim)
+    }
+
+    command: [
+      "python3", root.pluginDir + "/bounded-run.py",
+      "--max-bytes", String(root.maxListingBytes),
+      "--timeout", "20",
+      "--", "bash", root.pluginDir + "/nvim-keybindings.sh"
+    ]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        nvimProcess.collectedStdout = text
+        nvimProcess.streamDone = true
+        nvimProcess.maybeFinish()
+      }
+    }
+
+    onExited: function(exitCode, exitStatus) {
+      nvimProcess.lastExitCode = exitCode
+      nvimProcess.lastExitStatus = exitStatus
+      nvimProcess.processExited = true
+      nvimProcess.maybeFinish()
     }
   }
 
@@ -496,24 +708,67 @@ Item {
       }
       if (name !== "configreloaded") return
       root.reload()
-      borderProcess.running = true
+      root.reloadBorder()
     }
+  }
+
+  function reloadBorder() {
+    if (borderProcess.running) return
+    borderProcess.resetRun()
+    borderProcess.running = true
   }
 
   Process {
     id: borderProcess
-    command: ["hyprctl", "-j", "getoption", "general:border_size"]
+    property bool streamDone: false
+    property bool processExited: false
+    property int lastExitCode: -1
+    property int lastExitStatus: -1
+    property string collectedStdout: ""
 
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
+    function resetRun() {
+      streamDone = false
+      processExited = false
+      lastExitCode = -1
+      lastExitStatus = -1
+      collectedStdout = ""
+    }
+
+    function maybeFinish() {
+      if (!streamDone || !processExited) return
+      if (lastExitCode === 0 && lastExitStatus === 0
+          && collectedStdout.length <= root.maxBorderBytes) {
         try {
-          var value = Number(JSON.parse(text).int)
+          var value = Number(JSON.parse(collectedStdout).int)
           if (isFinite(value) && value >= 0) root.borderSize = Math.round(value)
         } catch (error) {
           // hyprctl missing / Hyprland not running — keep the previous value.
         }
       }
+      collectedStdout = ""
+    }
+
+    command: [
+      "python3", root.pluginDir + "/bounded-run.py",
+      "--max-bytes", String(root.maxBorderBytes),
+      "--timeout", "5",
+      "--", "hyprctl", "-j", "getoption", "general:border_size"
+    ]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        borderProcess.collectedStdout = text
+        borderProcess.streamDone = true
+        borderProcess.maybeFinish()
+      }
+    }
+
+    onExited: function(exitCode, exitStatus) {
+      borderProcess.lastExitCode = exitCode
+      borderProcess.lastExitStatus = exitStatus
+      borderProcess.processExited = true
+      borderProcess.maybeFinish()
     }
   }
 
@@ -527,7 +782,12 @@ Item {
     function unpinAll(): void { root.setPinnedAll(false) }
     function search(): void { root.requestSearch() }
     function leave(direction: string): void { root.leave(direction) }
-    function refresh(): void { root.reload(); root.reloadTmux(); root.reloadNvim() }
+    function refresh(): void {
+      root.reload()
+      root.reloadTmux()
+      if (root.nvimRequested) root.reloadNvim()
+      else if (!root.nvimInstalled && !nvimProbeProcess.running) nvimProbeProcess.running = true
+    }
   }
 
   Variants {
@@ -546,11 +806,12 @@ Item {
 
   Component.onCompleted: {
     root.applyOptions(configFile.text())
-    // After the config seed, so the previous session's pins win.
-    root.restoreState(pinStateFile.text())
+    // After the config seed, so the previous session's pins win once loaded.
+    stateReadProcess.resetRun()
+    stateReadProcess.running = true
     root.reload()
     root.reloadTmux()
-    root.reloadNvim()
-    borderProcess.running = true
+    nvimProbeProcess.running = true
+    root.reloadBorder()
   }
 }

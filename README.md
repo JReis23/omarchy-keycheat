@@ -94,10 +94,10 @@ for LazyVim to load the plugins (`User VeryLazy`), and prints every mapping that
 has a description. Buffer-local mappings (LSP keys, for example) belong to a
 buffer and are not part of that dump.
 
-The tab disappears when the dump finds nothing, so a machine without Neovim
-looks the same as before. The listing is read when the shell starts and on
-`omarchy-shell jr.keycheat refresh`; edit your config, refresh, and the new
-mappings appear.
+The tab is shown only when `nvim` is installed on `PATH`, so a machine without
+Neovim looks the same as before. Neovim is never started at shell startup: the
+listing is read on demand the first time you open the Neovim tab, and reloaded
+on `omarchy-shell jr.keycheat refresh` once loaded.
 
 ## Configuration
 
@@ -161,13 +161,16 @@ omarchy-shell jr.keycheat refresh    # re-read the bindings
 
 `Service.qml` reads and parses the listings (`Binds.js`), owns the pin and
 favourite state, and reloads on Hyprland's `configreloaded` and on tmux config
-changes. The Neovim listing comes from the `nvim-keybindings.sh` and
-`nvim-keybindings.lua` shipped beside it. `Panel.qml` is one layer-shell window
-per screen; `Screens.js` picks each screen's side from the monitor geometry.
-While hidden, only a thin strip takes input, so clicks reach the windows
-underneath. Keyboard focus is only taken while a search is active, using
-on-demand focus with a Hyprland focus grab so clicking outside the panel
-returns focus immediately.
+changes. Listing commands run through `bounded-run.py` with a 512 KiB output
+cap and timeout, and their output is only applied (and favourites pruned) after
+a clean zero exit. State reads and atomic writes go through `state-store.py`
+using `O_NOFOLLOW` so symlinks are never followed. The Neovim listing comes
+from `nvim-keybindings.sh` and `nvim-keybindings.lua` on demand when the Neovim
+tab is opened. `Panel.qml` is one layer-shell window per screen; `Screens.js`
+picks each screen's side from the monitor geometry. While hidden, only a thin
+strip takes input, so clicks reach the windows underneath. Keyboard focus is
+only taken while a search is active, using on-demand focus with a Hyprland
+focus grab so clicking outside the panel returns focus immediately.
 
 ## Development
 
