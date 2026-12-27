@@ -89,11 +89,11 @@ PanelWindow {
   // Neovim's. All three are key/description listings and render the same way.
   // Kept in one place so the pills and the keyboard shortcut cannot drift apart.
   property string tab: "omarchy"
-  // A listing only earns a pill when its read produced rows: a tab that can
-  // only report that the command is missing is noise. It stays while the first
-  // read is in flight, so the pills do not flicker on startup.
+  // Tmux earns a pill when its read produced rows. Neovim earns a pill when
+  // `nvim` is on PATH, and only runs its headless dump on demand when the user
+  // selects the Neovim tab.
   readonly property bool tmuxAvailable: window.plugin ? !window.plugin.tmuxFailed : true
-  readonly property bool nvimAvailable: window.plugin ? !window.plugin.nvimFailed : true
+  readonly property bool nvimAvailable: window.plugin ? window.plugin.nvimInstalled : false
   readonly property var tabs: {
     var list = [{ id: "omarchy", label: strings.t("tab.omarchy") }]
     if (window.tmuxAvailable) list.push({ id: "tmux", label: strings.t("tab.tmux") })
@@ -162,7 +162,10 @@ PanelWindow {
   // One row plus the gap between rows, so an arrow key moves exactly one line.
   readonly property int rowStep: Math.round(Style.fontPx(0.95) * 1.5) + Style.spacing.sm
 
-  onTabChanged: window.resetCursor()
+  onTabChanged: {
+    window.resetCursor()
+    if (window.tab === "nvim" && window.plugin) window.plugin.ensureNvimLoaded()
+  }
   // A listing that disappears while the panel is open must not leave it on a tab
   // that no longer exists.
   onTabsChanged: {
@@ -328,6 +331,7 @@ PanelWindow {
         return
       }
       window.hoverRevealed = true
+      if (window.plugin) window.plugin.ensureLoaded(window.tab)
       window.startSearch()
     }
 
@@ -387,7 +391,7 @@ PanelWindow {
       onHoveredChanged: {
         if (hovered) {
           window.hoverRevealed = true
-          if (window.plugin) window.plugin.ensureLoaded()
+          if (window.plugin) window.plugin.ensureLoaded(window.tab)
         } else {
           hideTimer.restart()
         }
