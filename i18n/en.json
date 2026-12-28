@@ -18,5 +18,9 @@
   "tab.tmux": "Tmux",
   "tab.nvim": "Neovim",
   "panel.tmuxMissing": "No tmux keybindings found. Check that `omarchy-menu-tmux-keybindings --print` works.",
-  "panel.nvimMissing": "No Neovim keybindings found. Check that `nvim` starts and the plugin's `nvim-keybindings.sh` runs."
+  "panel.nvimMissing": "No Neovim keybindings found. Check that `nvim` starts and the plugin's `nvim-keybindings.sh` runs.",
+  "hint.navigate": "Move",
+  "hint.copy": "Copy",
+  "hint.favourite": "Star",
+  "hint.source": "Source"
 }
