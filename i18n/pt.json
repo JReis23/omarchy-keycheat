@@ -18,5 +18,9 @@
   "tab.tmux": "Tmux",
   "tab.nvim": "Neovim",
   "panel.tmuxMissing": "Nenhum atalho de tmux encontrado. Confirma que `omarchy-menu-tmux-keybindings --print` funciona.",
-  "panel.nvimMissing": "Nenhum atalho do Neovim encontrado. Confirma que o `nvim` arranca e que o `nvim-keybindings.sh` do plugin corre."
+  "panel.nvimMissing": "Nenhum atalho do Neovim encontrado. Confirma que o `nvim` arranca e que o `nvim-keybindings.sh` do plugin corre.",
+  "hint.navigate": "Mover",
+  "hint.copy": "Copiar",
+  "hint.favourite": "Favorito",
+  "hint.source": "Fonte"
 }

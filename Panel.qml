@@ -4,6 +4,7 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "Binds.js" as Binds
 
 // One screen's cheat sheet: a layer surface pinned to the right edge that stays
@@ -95,9 +96,9 @@ PanelWindow {
   readonly property bool tmuxAvailable: window.plugin ? !window.plugin.tmuxFailed : true
   readonly property bool nvimAvailable: window.plugin ? window.plugin.nvimInstalled : false
   readonly property var tabs: {
-    var list = [{ id: "omarchy", label: strings.t("tab.omarchy") }]
-    if (window.tmuxAvailable) list.push({ id: "tmux", label: strings.t("tab.tmux") })
-    if (window.nvimAvailable) list.push({ id: "nvim", label: strings.t("tab.nvim") })
+    var list = [{ id: "omarchy", icon: "󰕰", label: strings.t("tab.omarchy") }]
+    if (window.tmuxAvailable) list.push({ id: "tmux", icon: "", label: strings.t("tab.tmux") })
+    if (window.nvimAvailable) list.push({ id: "nvim", icon: "", label: strings.t("tab.nvim") })
     return list
   }
   // Number of times the focus nudge below has fired, so a panel that cannot
@@ -159,8 +160,9 @@ PanelWindow {
   // Combos bound to more than one description. Computed over the whole tab, not
   // the filtered view, so a badge does not disappear while a query is typed.
   readonly property var conflicts: Binds.conflicts(window.activeSections)
-  // One row plus the gap between rows, so an arrow key moves exactly one line.
-  readonly property int rowStep: Math.round(Style.fontPx(0.95) * 1.5) + Style.spacing.sm
+  // One row plus the gap between rows, so PageUp/PageDown moves a screenful.
+  readonly property int rowStep: Math.round(Style.fontPx(0.92) * 1.4)
+    + Style.spacing.xs * 2 + Style.space(4) + Style.spacing.xxs
 
   onTabChanged: {
     window.resetCursor()
@@ -251,6 +253,13 @@ PanelWindow {
     window.plugin.copy(row.bind.copy ? String(row.bind.copy) : Binds.combo(row.bind))
     window.copiedAt = window.cursor
     copyTimer.restart()
+  }
+
+  // Clicking a row moves the cursor to it and copies its binding immediately.
+  function activateRow(flatIndex) {
+    if (flatIndex < 0 || flatIndex >= window.rowCount) return
+    window.cursor = flatIndex
+    window.copyCursor()
   }
 
   // Mark or unmark a row. The service writes the file; the panel keeps the
@@ -399,18 +408,18 @@ PanelWindow {
     }
   }
 
-  // A sliver of accent at the edge, so the panel is discoverable while hidden.
+  // A refined accent handle at the edge, so the panel is discoverable while hidden.
   Rectangle {
     id: edgeTab
     anchors.left: window.side === "left" ? parent.left : undefined
     anchors.right: window.side === "left" ? undefined : parent.right
     anchors.verticalCenter: parent.verticalCenter
     visible: window.hoverEdge
-    width: Style.space(3)
-    height: Math.round(window.height * 0.22)
+    width: Style.space(4)
+    height: Math.round(window.height * 0.16)
     radius: width / 2
     color: Commons.Color.accent
-    opacity: window.revealed ? 0 : 0.5
+    opacity: window.revealed ? 0 : 0.62
 
     Behavior on opacity {
       NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
@@ -426,7 +435,8 @@ PanelWindow {
     Behavior on x {
       NumberAnimation {
         duration: window.revealed ? Style.duration(180) : Style.duration(120)
-        easing.type: Easing.OutCubic
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
       }
     }
 
@@ -437,63 +447,156 @@ PanelWindow {
 
     Rectangle {
       id: card
+      readonly property color surfaceBg: Util.alpha(
+        Commons.Color.background,
+        window.plugin ? window.plugin.panelOpacity : 0.94
+      )
+
       anchors.fill: parent
       anchors.leftMargin: window.side === "left" ? window.frameInset : 0
       anchors.topMargin: window.frameInset
       anchors.rightMargin: window.side === "left" ? 0 : window.frameInset
       anchors.bottomMargin: window.frameInset
       radius: Style.cornerRadius
-      color: Util.alpha(Commons.Color.background, window.plugin ? window.plugin.panelOpacity : 0.94)
+      color: card.surfaceBg
       border.width: Style.normalBorderWidth
       border.color: Commons.Color.popups.border
       clip: true
 
+      // Soft ambient header wash that grounds the top chrome in the theme accent.
+      Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: card.border.width
+        height: Style.space(120)
+        radius: Math.max(0, card.radius - card.border.width)
+        gradient: Gradient {
+          GradientStop { position: 0.0; color: Util.alpha(Commons.Color.accent, 0.09) }
+          GradientStop { position: 1.0; color: "transparent" }
+        }
+      }
+
+      // Crisp accent sheen along the top inner edge, fading smoothly at the corners.
+      Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: card.radius
+        anchors.rightMargin: card.radius
+        height: Style.space(2)
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: "transparent" }
+          GradientStop { position: 0.25; color: Util.alpha(Commons.Color.accent, 0.55) }
+          GradientStop { position: 0.75; color: Util.alpha(Commons.Color.accent, 0.55) }
+          GradientStop { position: 1.0; color: "transparent" }
+        }
+      }
+
+      // Header: keyboard emblem + title on the left, Pin & Close controls on the right.
       Item {
         id: header
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Style.spacing.xxl
+        anchors.topMargin: Style.spacing.xxl + Style.space(2)
         anchors.bottomMargin: 0
         height: Style.spacing.controlHeight
 
-        Text {
-          id: title
+        Row {
+          id: titleGroup
           anchors.left: parent.left
+          anchors.right: headerActions.left
+          anchors.rightMargin: Style.spacing.sm
           anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("panel.title")
-          color: Commons.Color.foreground
-          font.family: Style.fontFamily
-          font.pixelSize: Style.fontPx(1.0)
-          font.bold: true
+          spacing: Style.spacing.md
+
+          Rectangle {
+            id: emblem
+            width: Style.spacing.controlHeight
+            height: Style.spacing.controlHeight
+            radius: Math.max(Style.space(5), Style.cornerRadius)
+            color: Util.alpha(Commons.Color.accent, 0.14)
+            border.width: Style.spacing.hairline
+            border.color: Util.alpha(Commons.Color.accent, 0.34)
+            anchors.verticalCenter: parent.verticalCenter
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "󰌌"
+              color: Commons.Color.accent
+              font.family: Style.fontFamily
+              font.pixelSize: Style.font.icon
+            }
+          }
+
+          Text {
+            id: title
+            width: Math.max(0, titleGroup.width - emblem.width - titleGroup.spacing)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: strings.t("panel.title")
+            color: Commons.Color.foreground
+            font.family: Style.fontFamily
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+            elide: Text.ElideRight
+          }
         }
 
         Row {
+          id: headerActions
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.spacing.sm
+          spacing: Style.spacing.xs
 
           Rectangle {
             id: pinButton
-            width: pinLabel.implicitWidth + Style.spacing.lg * 2
+            width: pinRow.implicitWidth + Style.spacing.md * 2
             height: Style.spacing.controlHeight
-            radius: Style.cornerRadius
-            color: pinArea.containsMouse || window.pinned ? Style.hoverFill : Style.normalFill
+            radius: Math.max(Style.space(5), Style.cornerRadius)
+            color: window.pinned
+              ? Util.alpha(Commons.Color.accent, pinArea.containsMouse ? 0.24 : 0.16)
+              : (pinArea.containsMouse ? Style.hoverFill : Style.normalFill)
             border.width: Style.normalBorderWidth
-            border.color: Style.normalBorderColor
+            border.color: window.pinned
+              ? Util.alpha(Commons.Color.accent, 0.5)
+              : (pinArea.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor)
             Accessible.role: Accessible.Button
             Accessible.name: pinLabel.text
             Accessible.onPressAction: if (window.plugin) window.plugin.toggleFor(window.screenName)
 
-            Text {
-              id: pinLabel
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+            }
+
+            Row {
+              id: pinRow
               anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: window.pinned ? strings.t("panel.unpin") : strings.t("panel.pin")
-              color: Commons.Color.foreground
-              font.family: Style.fontFamily
-              font.pixelSize: Style.fontPx(0.92)
+              spacing: Style.spacing.xs
+
+              Text {
+                textFormat: Text.PlainText
+                text: window.pinned ? "󰐄" : "󰐃"
+                color: window.pinned ? Commons.Color.accent : Commons.Color.muted
+                font.family: Style.fontFamily
+                font.pixelSize: Style.fontPx(0.92)
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                id: pinLabel
+                textFormat: Text.PlainText
+                text: window.pinned ? strings.t("panel.unpin") : strings.t("panel.pin")
+                color: window.pinned ? Commons.Color.accent : Commons.Color.foreground
+                font.family: Style.fontFamily
+                font.pixelSize: Style.fontPx(0.86)
+                font.bold: window.pinned
+                anchors.verticalCenter: parent.verticalCenter
+              }
             }
 
             MouseArea {
@@ -508,27 +611,31 @@ PanelWindow {
           Rectangle {
             id: closeButton
             visible: window.pinned
-            width: closeLabel.implicitWidth + Style.spacing.lg * 2
+            width: Style.spacing.controlHeight
             height: Style.spacing.controlHeight
-            radius: Style.cornerRadius
+            radius: Math.max(Style.space(5), Style.cornerRadius)
             color: closeArea.containsMouse ? Style.hoverFill : Style.normalFill
             border.width: Style.normalBorderWidth
-            border.color: Style.normalBorderColor
+            border.color: closeArea.containsMouse ? Style.hoverBorderColor : Style.normalBorderColor
             Accessible.role: Accessible.Button
-            Accessible.name: closeLabel.text
+            Accessible.name: strings.t("panel.close")
             Accessible.onPressAction: {
               window.hoverRevealed = false
               if (window.plugin) window.plugin.setPinnedFor(window.screenName, false)
             }
 
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+            }
+
             Text {
-              id: closeLabel
+              id: closeIcon
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: strings.t("panel.close")
-              color: Commons.Color.foreground
+              text: "󰅖"
+              color: closeArea.containsMouse ? Commons.Color.foreground : Commons.Color.muted
               font.family: Style.fontFamily
-              font.pixelSize: Style.fontPx(0.92)
+              font.pixelSize: Style.fontPx(0.96)
             }
 
             MouseArea {
@@ -541,50 +648,81 @@ PanelWindow {
                 if (window.plugin) window.plugin.setPinnedFor(window.screenName, false)
               }
             }
+
+            PanelToolTip {
+              visible: closeArea.containsMouse
+              text: strings.t("panel.close")
+              fontFamily: Style.font.family
+            }
           }
         }
       }
 
+      // Search input with leading lens icon, live result count pill, and clear button.
       Rectangle {
         id: searchBox
         anchors.top: header.bottom
-        anchors.topMargin: Style.spacing.md
+        anchors.topMargin: Style.spacing.lg
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.leftMargin: Style.spacing.xxl
         anchors.rightMargin: Style.spacing.xxl
-        height: Style.spacing.controlHeight
-        radius: Style.cornerRadius
-        color: Style.normalFill
+        height: Math.round(Style.spacing.controlHeight * 1.14)
+        radius: Math.max(Style.space(5), Style.cornerRadius)
+        color: searchInput.activeFocus
+          ? Util.alpha(Commons.Color.accent, 0.07)
+          : Style.normalFill
         border.width: Style.normalBorderWidth
         border.color: searchInput.activeFocus ? Commons.Color.accent : Style.normalBorderColor
 
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+        Behavior on border.color {
+          ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+
         Text {
+          id: searchIcon
           anchors.left: parent.left
-          anchors.leftMargin: Style.spacing.lg
+          anchors.leftMargin: Style.spacing.md + Style.space(2)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "󰍉"
+          color: searchInput.activeFocus ? Commons.Color.accent : Commons.Color.muted
+          font.family: Style.fontFamily
+          font.pixelSize: Style.fontPx(1.0)
+        }
+
+        Text {
+          anchors.left: searchIcon.right
+          anchors.leftMargin: Style.spacing.md
+          anchors.right: searchTrailing.left
+          anchors.rightMargin: Style.spacing.sm
           anchors.verticalCenter: parent.verticalCenter
           visible: searchInput.text === ""
           textFormat: Text.PlainText
           text: strings.t("panel.search")
           color: Commons.Color.muted
           font.family: Style.fontFamily
-          font.pixelSize: Style.fontPx(0.95)
+          font.pixelSize: Style.fontPx(0.92)
+          elide: Text.ElideRight
         }
 
         TextInput {
           id: searchInput
           Accessible.role: Accessible.EditableText
           Accessible.name: strings.t("panel.search")
-          anchors.left: parent.left
-          anchors.leftMargin: Style.spacing.lg
-          anchors.right: clearLabel.left
+          anchors.left: searchIcon.right
+          anchors.leftMargin: Style.spacing.md
+          anchors.right: searchTrailing.left
           anchors.rightMargin: Style.spacing.sm
           anchors.verticalCenter: parent.verticalCenter
           color: Commons.Color.foreground
           selectionColor: Commons.Color.accent
           selectedTextColor: Commons.Color.background
           font.family: Style.fontFamily
-          font.pixelSize: Style.fontPx(0.95)
+          font.pixelSize: Style.fontPx(0.92)
           clip: true
           selectByMouse: true
           // Handle navigation before the field's own key handling: a single-line
@@ -595,7 +733,7 @@ PanelWindow {
             if (activeFocus) return
             window.searchFocused = false
             // A click elsewhere dropped the keyboard: let the panel go away if
-            // the pointer is no longer on it.
+            // the pointer is not keeping it open.
             if (!bodyHover.hovered && !edgeHover.hovered && !window.pinned)
               window.hoverRevealed = false
           }
@@ -658,7 +796,7 @@ PanelWindow {
         // Above the input, so a click anywhere in the box (the text line
         // included) asks for the keyboard first. The press is then passed on, so
         // the input still places the cursor and selects with the mouse. Below
-        // the clear button, which keeps its own click.
+        // the trailing controls, which keep their own clicks.
         MouseArea {
           anchors.fill: parent
           cursorShape: Qt.IBeamCursor
@@ -668,131 +806,198 @@ PanelWindow {
           }
         }
 
-        Text {
-          id: clearLabel
+        Row {
+          id: searchTrailing
           anchors.right: parent.right
-          anchors.rightMargin: Style.spacing.lg
+          anchors.rightMargin: Style.spacing.sm + Style.space(1)
           anchors.verticalCenter: parent.verticalCenter
-          visible: searchInput.text !== ""
-          textFormat: Text.PlainText
-          text: "\u00d7"
-          color: Commons.Color.foreground
-          font.family: Style.fontFamily
-          font.pixelSize: Style.fontPx(1.1)
+          spacing: Style.spacing.xs
 
-          MouseArea {
-            anchors.fill: parent
-            anchors.margins: -Style.spacing.sm
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              searchInput.text = ""
-              window.startSearch()
-            }
-          }
-        }
-      }
-
-      // Which listing the panel shows. Both come from Omarchy's own annotated
-      // listings, so the two tabs render exactly the same way.
-      Row {
-        id: tabs
-        anchors.top: searchBox.bottom
-        anchors.topMargin: Style.spacing.md
-        anchors.left: parent.left
-        anchors.leftMargin: Style.spacing.xxl
-        spacing: Style.spacing.xs
-
-        Repeater {
-          model: window.tabs
-
-          delegate: Rectangle {
-            id: tabPill
-            required property var modelData
-            readonly property bool active: window.tab === modelData.id
-
-            width: tabLabel.implicitWidth + Style.spacing.md * 2
-            height: Math.round(Style.spacing.controlHeight * 0.82)
-            radius: Style.cornerRadius
-            color: tabPill.active ? Style.hoverFill : "transparent"
-            border.width: Style.normalBorderWidth
-            border.color: tabPill.active ? Commons.Color.accent : "transparent"
-            Accessible.role: Accessible.PageTab
-            Accessible.name: tabPill.modelData.label
-            Accessible.selected: tabPill.active
-            Accessible.onPressAction: window.tab = tabPill.modelData.id
+          // Compact result counter badge inside the search field.
+          Rectangle {
+            id: countBadge
+            visible: window.activeLoaded && window.totalCount > 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: resultCount.implicitWidth + Style.spacing.sm * 2
+            height: resultCount.implicitHeight + Style.spacing.xxs * 2
+            radius: Math.max(Style.space(3), Style.cornerRadius - 1)
+            color: window.query !== ""
+              ? Util.alpha(Commons.Color.accent, 0.14)
+              : Util.alpha(Commons.Color.foreground, 0.06)
 
             Text {
-              id: tabLabel
+              id: resultCount
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: tabPill.modelData.label
-              color: tabPill.active ? Commons.Color.accent : Commons.Color.muted
+              text: window.query !== ""
+                ? strings.t("panel.results").arg(window.matchCount).arg(window.totalCount)
+                : Commons.I18n.formatNumber(window.totalCount)
+              color: window.query !== "" ? Commons.Color.accent : Commons.Color.muted
               font.family: Style.fontFamily
-              font.pixelSize: Style.fontPx(0.92)
-              font.bold: tabPill.active
+              font.pixelSize: Style.fontPx(0.76)
+              font.bold: window.query !== ""
+            }
+          }
+
+          Rectangle {
+            id: clearButton
+            visible: searchInput.text !== ""
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(20)
+            height: Style.space(20)
+            radius: width / 2
+            color: clearArea.containsMouse ? Style.hoverFill : "transparent"
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "󰅖"
+              color: clearArea.containsMouse ? Commons.Color.foreground : Commons.Color.muted
+              font.family: Style.fontFamily
+              font.pixelSize: Style.fontPx(0.84)
             }
 
             MouseArea {
+              id: clearArea
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: {
-                // Clicking a pill must not steal the keyboard from the search
-                // field; only give it back if it already had it.
-                var wasSearching = window.searchFocused
-                window.tab = tabPill.modelData.id
-                if (wasSearching) window.startSearch()
+                searchInput.text = ""
+                window.startSearch()
               }
             }
           }
         }
       }
 
-      // How much of the listing the search is showing, so a filtered list never
-      // looks like a short one.
-      Text {
-        id: resultCount
+      // Segmented source switcher (Omarchy / Tmux / Neovim).
+      Rectangle {
+        id: tabTrack
+        anchors.top: searchBox.bottom
+        anchors.topMargin: Style.spacing.md
+        anchors.left: parent.left
         anchors.right: parent.right
+        anchors.leftMargin: Style.spacing.xxl
         anchors.rightMargin: Style.spacing.xxl
-        anchors.verticalCenter: tabs.verticalCenter
-        visible: window.activeLoaded && window.totalCount > 0
-        textFormat: Text.PlainText
-        text: strings.t("panel.results").arg(window.matchCount).arg(window.totalCount)
-        color: Commons.Color.muted
-        font.family: Style.fontFamily
-        font.pixelSize: Style.fontPx(0.85)
+        height: Style.spacing.controlHeight + Style.spacing.xxs * 2
+        radius: Math.max(Style.space(5), Style.cornerRadius)
+        color: Style.normalFill
+        border.width: Style.spacing.hairline
+        border.color: Util.alpha(Commons.Color.foreground, 0.1)
+
+        Row {
+          id: tabs
+          anchors.fill: parent
+          anchors.margins: Style.spacing.xxs
+          spacing: Style.spacing.xxs
+
+          Repeater {
+            model: window.tabs
+
+            delegate: Rectangle {
+              id: tabPill
+              required property var modelData
+              readonly property bool active: window.tab === modelData.id
+
+              width: (tabs.width - tabs.spacing * Math.max(0, window.tabs.length - 1))
+                / Math.max(1, window.tabs.length)
+              height: tabs.height
+              radius: Math.max(Style.space(3), tabTrack.radius - Style.spacing.xxs)
+              color: tabPill.active
+                ? Util.alpha(Commons.Color.accent, 0.17)
+                : (tabMouse.containsMouse ? Style.hoverFill : "transparent")
+              border.width: tabPill.active ? Style.spacing.hairline : 0
+              border.color: tabPill.active ? Util.alpha(Commons.Color.accent, 0.45) : "transparent"
+              Accessible.role: Accessible.PageTab
+              Accessible.name: tabPill.modelData.label
+              Accessible.selected: tabPill.active
+              Accessible.onPressAction: window.tab = tabPill.modelData.id
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+              }
+
+              Row {
+                anchors.centerIn: parent
+                spacing: Style.spacing.xs
+
+                Text {
+                  visible: tabPill.width >= Style.space(82)
+                  textFormat: Text.PlainText
+                  text: tabPill.modelData.icon
+                  color: tabPill.active
+                    ? Commons.Color.accent
+                    : (tabMouse.containsMouse ? Commons.Color.foreground : Commons.Color.muted)
+                  font.family: Style.fontFamily
+                  font.pixelSize: Style.fontPx(0.88)
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                  id: tabLabel
+                  textFormat: Text.PlainText
+                  text: tabPill.modelData.label
+                  color: tabPill.active
+                    ? Commons.Color.accent
+                    : (tabMouse.containsMouse ? Commons.Color.foreground : Commons.Color.muted)
+                  font.family: Style.fontFamily
+                  font.pixelSize: Style.fontPx(0.86)
+                  font.bold: tabPill.active
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              MouseArea {
+                id: tabMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  // Clicking a pill must not steal the keyboard from the search
+                  // field; only give it back if it already had it.
+                  var wasSearching = window.searchFocused
+                  window.tab = tabPill.modelData.id
+                  if (wasSearching) window.startSearch()
+                }
+              }
+            }
+          }
+        }
       }
 
       Rectangle {
         id: rule
-        anchors.top: tabs.bottom
+        anchors.top: tabTrack.bottom
         anchors.topMargin: Style.spacing.md
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.leftMargin: Style.spacing.xxl
         anchors.rightMargin: Style.spacing.xxl
         height: Style.spacing.hairline
-        color: Commons.Color.popups.border
+        color: Util.alpha(Commons.Color.foreground, 0.1)
       }
 
       Flickable {
         id: list
         anchors.top: rule.bottom
-        anchors.topMargin: Style.spacing.md
+        anchors.topMargin: Style.spacing.xs
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: Style.spacing.xxl
-        anchors.rightMargin: Style.spacing.sm
-        anchors.bottomMargin: Style.spacing.md
+        anchors.bottom: footerRule.top
+        anchors.leftMargin: Style.spacing.lg
+        anchors.rightMargin: Style.spacing.md
+        anchors.bottomMargin: Style.spacing.xs
         contentWidth: width
-        contentHeight: bindColumn.height
+        contentHeight: bindColumn.height + Style.spacing.md
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
         Column {
           id: bindColumn
-          width: list.width
+          width: list.width - Style.spacing.md
           spacing: Style.spacing.sm
+          topPadding: Style.spacing.xs
 
           Repeater {
             id: sectionRepeater
@@ -807,26 +1012,106 @@ PanelWindow {
               // panel find the row at a flat cursor index without mirroring
               // section heights and gaps here.
               readonly property var rowItems: rowRepeater
+              readonly property bool isFavourites: section.modelData.favourites === true
 
               width: bindColumn.width
-              spacing: Style.spacing.xs
+              spacing: Style.spacing.xxs
               topPadding: index === 0 ? 0 : Style.spacing.md
 
-              Text {
-                textFormat: Text.StyledText
-                // The filter also matches a section's modifier, so the header
-                // has to show the highlight for that match to make sense.
-                text: section.modelData.favourites === true
-                  ? strings.t("group.favourites")
-                  : Binds.highlight(
-                    section.modelData.mods === "" ? strings.t("group.none") : section.modelData.mods,
-                    window.query, "<u>", "</u>")
-                color: Commons.Color.foreground
-                font.family: Style.fontFamily
-                font.pixelSize: Style.fontPx(0.85)
-                font.bold: true
-                font.letterSpacing: 0.8
-                font.capitalization: Font.AllUppercase
+              // Section header: modifier badge pill + horizontal hairline + item count.
+              Item {
+                id: sectionHeader
+                width: parent.width
+                height: Math.max(sectionPill.height, Style.space(22))
+
+                Rectangle {
+                  id: sectionPill
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.spacing.xs
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: sectionPillRow.implicitWidth + Style.spacing.md * 2
+                  height: sectionPillRow.implicitHeight + Style.spacing.xs * 2
+                  radius: Math.max(Style.space(4), Math.min(Style.cornerRadius, Style.space(6)))
+                  color: section.isFavourites
+                    ? Util.alpha(Commons.Color.accent, 0.15)
+                    : Util.alpha(Commons.Color.foreground, 0.07)
+                  border.width: Style.spacing.hairline
+                  border.color: section.isFavourites
+                    ? Util.alpha(Commons.Color.accent, 0.38)
+                    : Util.alpha(Commons.Color.foreground, 0.14)
+
+                  Row {
+                    id: sectionPillRow
+                    anchors.centerIn: parent
+                    spacing: Style.spacing.xs
+
+                    Text {
+                      visible: section.isFavourites
+                      textFormat: Text.PlainText
+                      text: "󰓎"
+                      color: Commons.Color.accent
+                      font.family: Style.fontFamily
+                      font.pixelSize: Style.fontPx(0.76)
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Rectangle {
+                      visible: !section.isFavourites
+                      width: Style.space(4)
+                      height: Style.space(4)
+                      radius: width / 2
+                      color: Commons.Color.accent
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                      textFormat: Text.StyledText
+                      // The filter also matches a section's modifier, so the header
+                      // has to show the highlight for that match to make sense.
+                      text: section.isFavourites
+                        ? Binds.escapeHtml(strings.t("group.favourites"))
+                        : Binds.highlight(
+                          section.modelData.mods === "" ? strings.t("group.none") : section.modelData.mods,
+                          window.query, "<u>", "</u>")
+                      color: section.isFavourites ? Commons.Color.accent : Commons.Color.foreground
+                      font.family: Style.fontFamily
+                      font.pixelSize: Style.fontPx(0.76)
+                      font.bold: true
+                      font.letterSpacing: 0.7
+                      font.capitalization: Font.AllUppercase
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                  }
+                }
+
+                Rectangle {
+                  anchors.left: sectionPill.right
+                  anchors.leftMargin: Style.spacing.md
+                  anchors.right: sectionCount.left
+                  anchors.rightMargin: Style.spacing.md
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: Style.spacing.hairline
+                  color: section.isFavourites
+                    ? Util.alpha(Commons.Color.accent, 0.22)
+                    : Util.alpha(Commons.Color.foreground, 0.1)
+                }
+
+                Text {
+                  id: sectionCount
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.spacing.xs
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: Commons.I18n.formatNumber(section.modelData.items.length)
+                  color: Commons.Color.muted
+                  font.family: Style.fontFamily
+                  font.pixelSize: Style.fontPx(0.74)
+                }
+              }
+
+              Item {
+                width: 1
+                height: Style.spacing.xxs
               }
 
               Repeater {
@@ -846,12 +1131,47 @@ PanelWindow {
                   favouriteLabel: Binds.isFavourite(modelData, window.favouriteMarks)
                     ? strings.t("row.unfavourite") : strings.t("row.favourite")
                   onFavouriteToggled: window.toggleFavourite(modelData)
+                  onActivated: window.activateRow(flatIndex)
                   conflictDescriptions: window.conflictDescriptions(modelData)
                   conflictHint: window.conflictHint(modelData)
                 }
               }
             }
           }
+        }
+      }
+
+      // Soft scroll-edge fades so rows glide cleanly under the header and footer.
+      Rectangle {
+        anchors.top: list.top
+        anchors.left: list.left
+        anchors.right: list.right
+        height: Style.space(18)
+        opacity: list.contentY > 2 ? 1 : 0
+        visible: opacity > 0
+        gradient: Gradient {
+          GradientStop { position: 0.0; color: card.surfaceBg }
+          GradientStop { position: 1.0; color: "transparent" }
+        }
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+      }
+
+      Rectangle {
+        readonly property real maxY: Math.max(0, list.contentHeight - list.height)
+        anchors.bottom: list.bottom
+        anchors.left: list.left
+        anchors.right: list.right
+        height: Style.space(22)
+        opacity: maxY > 0 && list.contentY < maxY - 2 ? 1 : 0
+        visible: opacity > 0
+        gradient: Gradient {
+          GradientStop { position: 0.0; color: "transparent" }
+          GradientStop { position: 1.0; color: card.surfaceBg }
+        }
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
         }
       }
 
@@ -863,27 +1183,131 @@ PanelWindow {
         visible: maxY > 0
         x: list.x + list.width - width
         y: list.y + (maxY > 0 ? (list.contentY / maxY) * (list.height - height) : 0)
-        width: Style.space(2)
-        height: Math.max(Style.space(16),
+        width: Style.space(3)
+        height: Math.max(Style.space(20),
           list.height * list.height / Math.max(list.height, list.contentHeight))
         radius: width / 2
-        color: Commons.Color.muted
-        opacity: 0.45
+        color: list.moving ? Commons.Color.accent : Commons.Color.muted
+        opacity: list.moving ? 0.75 : 0.35
+
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
       }
 
-      Text {
+      // Centered empty / loading state with icon medallion.
+      Column {
         anchors.centerIn: parent
         width: parent.width - Style.spacing.xxl * 2
+        spacing: Style.spacing.md
         visible: !window.activeLoaded || (window.query !== "" && window.matchCount === 0)
-        textFormat: Text.PlainText
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.Wrap
-        text: window.activeLoaded
-          ? strings.t("panel.noResults")
-          : window.emptyMessage
-        color: Commons.Color.muted
-        font.family: Style.fontFamily
-        font.pixelSize: Style.fontPx(0.95)
+
+        Rectangle {
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: Style.space(40)
+          height: Style.space(40)
+          radius: width / 2
+          color: Util.alpha(Commons.Color.foreground, 0.06)
+          border.width: Style.spacing.hairline
+          border.color: Util.alpha(Commons.Color.foreground, 0.12)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: window.activeLoaded ? "󰍉" : "󰌌"
+            color: Commons.Color.muted
+            font.family: Style.fontFamily
+            font.pixelSize: Style.font.iconLarge
+          }
+        }
+
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.Wrap
+          text: window.activeLoaded
+            ? strings.t("panel.noResults")
+            : window.emptyMessage
+          color: Commons.Color.muted
+          font.family: Style.fontFamily
+          font.pixelSize: Style.fontPx(0.92)
+        }
+      }
+
+      // Whisper-quiet footer bar with keyboard hints so actions stay discoverable.
+      Rectangle {
+        id: footerRule
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: footer.top
+        anchors.leftMargin: Style.spacing.xxl
+        anchors.rightMargin: Style.spacing.xxl
+        height: Style.spacing.hairline
+        color: Util.alpha(Commons.Color.foreground, 0.1)
+      }
+
+      Item {
+        id: footer
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: Style.spacing.xl
+        anchors.rightMargin: Style.spacing.xl
+        height: footerFlow.implicitHeight + Style.spacing.md * 2
+
+        Flow {
+          id: footerFlow
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.spacing.md
+
+          Repeater {
+            model: [
+              { key: "↑↓", label: strings.t("hint.navigate") },
+              { key: "↵", label: strings.t("hint.copy") },
+              { key: "^D", label: strings.t("hint.favourite") },
+              { key: "Tab", label: strings.t("hint.source") }
+            ]
+
+            delegate: Row {
+              id: hintItem
+              required property var modelData
+              spacing: Style.spacing.xs
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: hintKey.implicitWidth + Style.spacing.sm * 2
+                height: hintKey.implicitHeight + Style.spacing.xxs * 2
+                radius: Style.space(3)
+                color: Util.alpha(Commons.Color.foreground, 0.07)
+                border.width: Style.spacing.hairline
+                border.color: Util.alpha(Commons.Color.foreground, 0.14)
+
+                Text {
+                  id: hintKey
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: hintItem.modelData.key
+                  color: Commons.Color.foreground
+                  font.family: Style.fontFamily
+                  font.pixelSize: Style.fontPx(0.72)
+                  font.bold: true
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: hintItem.modelData.label
+                color: Commons.Color.muted
+                font.family: Style.fontFamily
+                font.pixelSize: Style.fontPx(0.74)
+              }
+            }
+          }
+        }
       }
     }
   }
